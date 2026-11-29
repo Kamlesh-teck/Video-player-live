@@ -80,6 +80,17 @@ fun parseM3u(text: String): List<Channel> {
     return list
 }
 
+fun buildM3u(list: List<Channel>): String {
+    val sb = StringBuilder("#EXTM3U\n")
+    for (c in list) {
+        val g = c.group.replace("\"", "'")
+        val l = c.logo.replace("\"", "'")
+        sb.append("#EXTINF:-1 tvg-logo=\"$l\" group-title=\"$g\",${c.name}\n")
+        sb.append(c.url).append("\n")
+    }
+    return sb.toString()
+}
+
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -146,6 +157,7 @@ fun IptvApp() {
     var showControls by remember { mutableStateOf(true) }
     var showSettings by remember { mutableStateOf(false) }
     var plName by remember { mutableStateOf("") }
+    var activePl by remember { mutableStateOf(prefs.getString("activePl", "") ?: "") }
     var playlists by remember {
         mutableStateOf(
             (prefs.getString("playlists", "") ?: "")
@@ -159,27 +171,91 @@ fun IptvApp() {
     var recName by remember { mutableStateOf("") }
     var currentRecFile by remember { mutableStateOf<File?>(null) }
     var recFiles by remember { mutableStateOf(listOf<File>()) }
-    var favs by remember {
-        mutableStateOf((prefs.getStringSet("favs", emptySet()) ?: emptySet()).toSet())
+    var favList by remember {
+        mutableStateOf(
+            (prefs.getString("favch", "") ?: "")
+                .split("\n")
+                .map { it.split("\t") }
+                .filter { it.size == 4 }
+                .map { Channel(it[0], it[3], it[1], it[2]) }
+        )
+    }
+    val favs = favList.map { it.url }.toSet()
+
+    fun savePlaylists(list: List<Pair<String, String>>) {
+        playlists = list
+        prefs.edit().putString(
+            "playlists",
+            list.joinToString("\n") { it.first + "|" + it.second }
+        ).apply()
     }
 
+    fun saveFavs(list: List<Channel>) {
+        favList = list
+        prefs.edit().putString(
+            "favch",
+            list.joinToString("\n") {
+                listOf(
+                    it.name.replace("\t", " ").replace("\n", " "),
+                    it.group.replace("\t", " "),
+                    it.logo.replace("\t", " "),
+                    it.url
+                ).joinToString("\t")
+            }
+        ).apply()
+    }
+
+    fun toggleFav(ch: Channel) {
+        if (ch.url in favs) saveFavs(favList.filter { it.url != ch.url })
+        else saveFavs(favList + ch)
+    }
+
+    fun setActive(key: String) {
+        activePl = key
+        prefs.edit().putString("activePl", key).apply()
+    }
+
+    fun loadFile(path: String) {
+        val f = File(path)
+        if (!f.exists()) {
+            status = "File nahi mili"
+            return
+        }
+        val result = parseM3u(f.readText())
+        channels = result
+        prefs.edit().putBoolean("useFile", true).putString("localPath", path).apply()
+        setActive("file:$path")
+        status = "${result.size} channels (file)"
+    }
+
+    fun loadLink() {
+        val url = link.trim()
+        if (url.isEmpty()) return
+        prefs.edit().putString("link", url).apply()
+        prefs.edit().putBoolean("useFile", false).apply()
+        setActive(url)
+        status = "Load ho raha hai..."
+        Thread {
+            try {
+                val result = parseM3u(URL(url).readText())
+                channels = result
+                status = "${result.size} channels mile"
+            } catch (e: Exception) {
+                status = "Error: ${e.message}"
+            }
+        }.start()
+    }
+
+    var pendingExport by remember { mutableStateOf<List<Channel>>(emptyList()) }
     val exportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("audio/x-mpegurl")
     ) { uri: Uri? ->
         if (uri != null) {
-            val list = channels.filter { it.url in favs }
-            val sb = StringBuilder("#EXTM3U\n")
-            for (c in list) {
-                val g = c.group.replace("\"", "'")
-                val l = c.logo.replace("\"", "'")
-                sb.append("#EXTINF:-1 tvg-logo=\"$l\" group-title=\"$g\",${c.name}\n")
-                sb.append(c.url).append("\n")
-            }
             try {
                 context.contentResolver.openOutputStream(uri)?.use {
-                    it.write(sb.toString().toByteArray())
+                    it.write(buildM3u(pendingExport).toByteArray())
                 }
-                status = "${list.size} favorites export ho gaye"
+                status = "${pendingExport.size} channels export ho gaye"
             } catch (e: Exception) {
                 status = "Export error: ${e.message}"
             }
@@ -194,11 +270,11 @@ fun IptvApp() {
                 try {
                     val text = context.contentResolver.openInputStream(uri)
                         ?.bufferedReader()?.use { it.readText() } ?: ""
-                    val result = parseM3u(text)
-                    File(context.filesDir, "local.m3u").writeText(text)
-                    prefs.edit().putBoolean("useFile", true).apply()
-                    channels = result
-                    status = "File se ${result.size} channels mile"
+                    val f = File(context.filesDir, "pl_${System.currentTimeMillis()}.m3u")
+                    f.writeText(text)
+                    val n = plName.trim().ifEmpty { "File ${playlists.size + 1}" }
+                    savePlaylists(playlists + (n to "file:" + f.absolutePath))
+                    loadFile(f.absolutePath)
                 } catch (e: Exception) {
                     status = "File error: ${e.message}"
                 }
@@ -273,37 +349,6 @@ fun IptvApp() {
             .sortedByDescending { it.lastModified() }
     }
 
-    fun savePlaylists(list: List<Pair<String, String>>) {
-        playlists = list
-        prefs.edit().putString(
-            "playlists",
-            list.joinToString("\n") { it.first + "|" + it.second }
-        ).apply()
-    }
-
-    fun toggleFav(url: String) {
-        val updated = if (url in favs) favs - url else favs + url
-        favs = updated
-        prefs.edit().putStringSet("favs", updated.toSet()).apply()
-    }
-
-    fun loadLink() {
-        val url = link.trim()
-        if (url.isEmpty()) return
-        prefs.edit().putString("link", url).apply()
-        prefs.edit().putBoolean("useFile", false).apply()
-        status = "Load ho raha hai..."
-        Thread {
-            try {
-                val result = parseM3u(URL(url).readText())
-                channels = result
-                status = "${result.size} channels mile"
-            } catch (e: Exception) {
-                status = "Error: ${e.message}"
-            }
-        }.start()
-    }
-
     fun toggleRecord() {
         val ch = selected ?: return
         if (recording) {
@@ -351,12 +396,27 @@ fun IptvApp() {
     }
 
     LaunchedEffect(Unit) {
-        val f = File(context.filesDir, "local.m3u")
-        if (prefs.getBoolean("useFile", false) && f.exists()) {
-            channels = parseM3u(f.readText())
-            status = "${channels.size} channels (saved file)"
+        val path = prefs.getString("localPath", "") ?: ""
+        if (prefs.getBoolean("useFile", false) && path.isNotEmpty() && File(path).exists()) {
+            loadFile(path)
         } else {
-            loadLink()
+            val old = File(context.filesDir, "local.m3u")
+            if (prefs.getBoolean("useFile", false) && old.exists()) {
+                loadFile(old.absolutePath)
+            } else {
+                loadLink()
+            }
+        }
+    }
+
+    LaunchedEffect(channels) {
+        val old = prefs.getStringSet("favs", emptySet()) ?: emptySet()
+        if (old.isNotEmpty() && channels.isNotEmpty()) {
+            val m = channels.filter { it.url in old && it.url !in favs }
+            if (m.isNotEmpty()) {
+                saveFavs(favList + m)
+                prefs.edit().putStringSet("favs", old - m.map { it.url }.toSet()).apply()
+            }
         }
     }
 
@@ -424,14 +484,12 @@ fun IptvApp() {
     val groups = listOf("All", "Favorites") +
         channels.map { it.group }.filter { it.isNotBlank() }.distinct().sorted()
 
-    val filtered = channels.filter { ch ->
-        val inGroup = when (group) {
-            "All" -> true
-            "Favorites" -> ch.url in favs
-            else -> ch.group == group
-        }
-        inGroup && ch.name.contains(query, ignoreCase = true)
+    val baseList = when (group) {
+        "All" -> channels
+        "Favorites" -> favList
+        else -> channels.filter { it.group == group }
     }
+    val filtered = baseList.filter { it.name.contains(query, ignoreCase = true) }
 
     fun move(delta: Int) {
         if (filtered.isEmpty()) return
@@ -614,11 +672,15 @@ fun IptvApp() {
                     LazyRow {
                         items(playlists) { p ->
                             InputChip(
-                                selected = link == p.second,
+                                selected = activePl == p.second,
                                 onClick = {
-                                    link = p.second
                                     plName = p.first
-                                    loadLink()
+                                    if (p.second.startsWith("file:")) {
+                                        loadFile(p.second.removePrefix("file:"))
+                                    } else {
+                                        link = p.second
+                                        loadLink()
+                                    }
                                 },
                                 label = { Text(p.first) },
                                 trailingIcon = {
@@ -652,24 +714,27 @@ fun IptvApp() {
                     onClick = { importLauncher.launch("*/*") },
                     modifier = Modifier.padding(bottom = 8.dp)
                 ) { Text("📁 File se load karo (M3U)") }
-
-                if (favs.isNotEmpty()) {
-                    Button(
-                        onClick = { exportLauncher.launch("favorites.m3u") },
-                        modifier = Modifier.padding(bottom = 8.dp)
-                    ) { Text("★ Favorites export (M3U)") }
-                }
             }
 
-            LazyRow(Modifier.padding(bottom = 2.dp)) {
-                items(groups) { g ->
-                    FilterChip(
-                        selected = group == g,
-                        onClick = { group = g },
-                        label = { Text(if (g == "Favorites") "★ Favorites" else g) },
-                        modifier = Modifier.padding(end = 6.dp)
-                    )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                LazyRow(Modifier.weight(1f).padding(bottom = 2.dp)) {
+                    items(groups) { g ->
+                        FilterChip(
+                            selected = group == g,
+                            onClick = { group = g },
+                            label = { Text(if (g == "Favorites") "★ Favorites" else g) },
+                            modifier = Modifier.padding(end = 6.dp)
+                        )
+                    }
                 }
+                TextButton(
+                    onClick = {
+                        pendingExport = baseList
+                        val nm = group.replace(Regex("[^A-Za-z0-9]+"), "_")
+                        exportLauncher.launch("$nm.m3u")
+                    },
+                    contentPadding = PaddingValues(horizontal = 8.dp)
+                ) { Text("⬇ M3U") }
             }
 
             LazyColumn {
@@ -698,7 +763,7 @@ fun IptvApp() {
                         )
                         Text(
                             if (ch.url in favs) "★" else "☆",
-                            Modifier.clickable { toggleFav(ch.url) }.padding(8.dp)
+                            Modifier.clickable { toggleFav(ch) }.padding(8.dp)
                         )
                     }
                     HorizontalDivider()
