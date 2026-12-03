@@ -48,6 +48,10 @@ import coil.compose.AsyncImage
 import kotlinx.coroutines.delay
 import java.io.File
 import java.net.URL
+import android.media.AudioManager
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.ui.graphics.Color
 
 data class Channel(
     val name: String,
@@ -512,6 +516,17 @@ fun IptvApp() {
     val showRetryButton = playError != null && retryCount > 3
 
     if (fullscreen && selected != null) {
+        val audio = remember { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
+        var indicator by remember { mutableStateOf("") }
+        var volAcc by remember { mutableStateOf(0f) }
+
+        DisposableEffect(Unit) {
+            onDispose {
+                val lp = activity.window.attributes
+                lp.screenBrightness = -1f
+                activity.window.attributes = lp
+            }
+        }
         LaunchedEffect(Unit) { showControls = true }
         LaunchedEffect(showControls) {
             if (showControls) {
@@ -519,20 +534,77 @@ fun IptvApp() {
                 showControls = false
             }
         }
-        Box(Modifier.fillMaxSize()) {
+        Box(Modifier.fillMaxSize().background(Color.Black)) {
             AndroidView(
-                factory = { PlayerView(it).apply { this.player = player; useController = false } },
+                factory = {
+                    PlayerView(it).apply {
+                        this.player = player
+                        useController = false
+                        setBackgroundColor(android.graphics.Color.BLACK)
+                    }
+                },
                 modifier = Modifier.fillMaxSize()
             )
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .pointerInput(Unit) {
-                        detectTapGestures { showControls = !showControls }
-                    }
-            )
+            Row(Modifier.fillMaxSize()) {
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .pointerInput(Unit) {
+                            detectTapGestures { showControls = !showControls }
+                        }
+                        .pointerInput(Unit) {
+                            detectVerticalDragGestures(
+                                onDragEnd = { indicator = "" },
+                                onDragCancel = { indicator = "" }
+                            ) { _, dragAmount ->
+                                val lp = activity.window.attributes
+                                val cur = if (lp.screenBrightness < 0f) 0.5f else lp.screenBrightness
+                                val n = (cur - dragAmount / size.height * 1.5f).coerceIn(0.02f, 1f)
+                                lp.screenBrightness = n
+                                activity.window.attributes = lp
+                                indicator = "☀ " + (n * 100).toInt() + "%"
+                            }
+                        }
+                )
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .pointerInput(Unit) {
+                            detectTapGestures { showControls = !showControls }
+                        }
+                        .pointerInput(Unit) {
+                            detectVerticalDragGestures(
+                                onDragStart = {
+                                    volAcc = audio.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat()
+                                },
+                                onDragEnd = { indicator = "" },
+                                onDragCancel = { indicator = "" }
+                            ) { _, dragAmount ->
+                                val max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+                                volAcc = (volAcc - dragAmount / size.height * max * 1.5f)
+                                    .coerceIn(0f, max.toFloat())
+                                val v = (volAcc + 0.5f).toInt()
+                                audio.setStreamVolume(AudioManager.STREAM_MUSIC, v, 0)
+                                indicator = "🔊 $v/$max"
+                            }
+                        }
+                )
+            }
             if (buffering) {
                 CircularProgressIndicator(Modifier.align(Alignment.Center))
+            }
+            if (indicator.isNotEmpty()) {
+                Text(
+                    indicator,
+                    color = Color.White,
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = 24.dp)
+                        .background(Color(0x99000000))
+                        .padding(horizontal = 16.dp, vertical = 8.dp)
+                )
             }
             if (showControls) {
                 Column(
@@ -563,7 +635,7 @@ fun IptvApp() {
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text(errorText)
+                    Text(errorText, color = Color.White)
                     if (showRetryButton) {
                         Button(onClick = { retryNow() }) { Text("Retry") }
                     }
@@ -572,7 +644,6 @@ fun IptvApp() {
         }
         return
     }
-
     Column(Modifier.fillMaxSize().statusBarsPadding().padding(8.dp)) {
         if (selected != null) {
             Box(Modifier.fillMaxWidth().height(220.dp)) {
