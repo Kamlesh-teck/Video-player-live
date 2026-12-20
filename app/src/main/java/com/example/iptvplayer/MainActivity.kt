@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
+import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -14,17 +15,21 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -48,10 +53,6 @@ import coil.compose.AsyncImage
 import kotlinx.coroutines.delay
 import java.io.File
 import java.net.URL
-import android.media.AudioManager
-import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
-import androidx.compose.ui.graphics.Color
 
 data class Channel(
     val name: String,
@@ -135,7 +136,19 @@ fun IptvApp() {
             }
 
             override fun onPlayerError(error: PlaybackException) {
-                playError = "Stream error: ${error.errorCodeName}"
+                val code = error.errorCodeName
+                val reason = when {
+                    code.contains("NETWORK") || code.contains("TIMEOUT") ->
+                        "Internet ya server nahi mil raha"
+                    code.contains("BAD_HTTP_STATUS") ->
+                        "Link band ya expire hai (403/404)"
+                    code.contains("PARSING") ->
+                        "Stream ka format kharab hai"
+                    code.contains("DECODER") || code.contains("DECODING") ->
+                        "Phone ye video/audio format nahi chala sakta"
+                    else -> "Unknown error"
+                }
+                playError = "$reason\n($code)"
                 retryCount++
             }
         }
@@ -158,6 +171,7 @@ fun IptvApp() {
     var fullscreen by remember { mutableStateOf(false) }
     var group by remember { mutableStateOf("All") }
     var tab by remember { mutableStateOf(0) }
+    var showGroups by remember { mutableStateOf(false) }
     var showControls by remember { mutableStateOf(true) }
     var showSettings by remember { mutableStateOf(false) }
     var plName by remember { mutableStateOf("") }
@@ -488,6 +502,12 @@ fun IptvApp() {
     val groups = listOf("All", "Favorites") +
         channels.map { it.group }.filter { it.isNotBlank() }.distinct().sorted()
 
+    fun countOf(g: String): Int = when (g) {
+        "All" -> channels.size
+        "Favorites" -> favList.size
+        else -> channels.count { it.group == g }
+    }
+
     val baseList = when (group) {
         "All" -> channels
         "Favorites" -> favList
@@ -511,7 +531,7 @@ fun IptvApp() {
     val errorText = when {
         playError == null -> null
         retryCount in 1..3 -> "Dobara koshish ($retryCount/3)..."
-        else -> "Stream nahi chal raha"
+        else -> "Channel nahi chal raha: $playError"
     }
     val showRetryButton = playError != null && retryCount > 3
 
@@ -644,6 +664,7 @@ fun IptvApp() {
         }
         return
     }
+
     Column(Modifier.fillMaxSize().statusBarsPadding().padding(8.dp)) {
         if (selected != null) {
             Box(Modifier.fillMaxWidth().height(220.dp)) {
@@ -688,7 +709,11 @@ fun IptvApp() {
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text(errorText)
+                    Text(
+                        errorText,
+                        Modifier.weight(1f),
+                        style = MaterialTheme.typography.bodySmall
+                    )
                     if (showRetryButton) {
                         Button(
                             onClick = { retryNow() },
@@ -788,15 +813,15 @@ fun IptvApp() {
             }
 
             Row(verticalAlignment = Alignment.CenterVertically) {
-                LazyRow(Modifier.weight(1f).padding(bottom = 2.dp)) {
-                    items(groups) { g ->
-                        FilterChip(
-                            selected = group == g,
-                            onClick = { group = g },
-                            label = { Text(if (g == "Favorites") "★ Favorites" else g) },
-                            modifier = Modifier.padding(end = 6.dp)
-                        )
-                    }
+                OutlinedButton(
+                    onClick = { showGroups = true },
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text(
+                        "📂 " + (if (group == "Favorites") "★ Favorites" else group) +
+                            " (" + countOf(group) + ")",
+                        maxLines = 1
+                    )
                 }
                 TextButton(
                     onClick = {
@@ -808,8 +833,38 @@ fun IptvApp() {
                 ) { Text("⬇ M3U") }
             }
 
+            if (showGroups) {
+                AlertDialog(
+                    onDismissRequest = { showGroups = false },
+                    confirmButton = {
+                        TextButton(onClick = { showGroups = false }) { Text("Band karo") }
+                    },
+                    title = { Text("Category chuno") },
+                    text = {
+                        LazyColumn {
+                            items(groups) { g ->
+                                Text(
+                                    (if (g == "Favorites") "★ Favorites" else g) +
+                                        " (" + countOf(g) + ")",
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            group = g
+                                            showGroups = false
+                                        }
+                                        .padding(vertical = 12.dp),
+                                    color = if (g == group) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.onSurface
+                                )
+                                HorizontalDivider()
+                            }
+                        }
+                    }
+                )
+            }
+
             LazyColumn {
-                items(filtered) { ch ->
+                itemsIndexed(filtered) { idx, ch ->
                     Row(
                         Modifier
                             .fillMaxWidth()
@@ -828,7 +883,7 @@ fun IptvApp() {
                             Spacer(Modifier.size(36.dp))
                         }
                         Text(
-                            ch.name,
+                            "${idx + 1}. ${ch.name}",
                             Modifier.weight(1f).padding(4.dp),
                             style = MaterialTheme.typography.bodyMedium
                         )
