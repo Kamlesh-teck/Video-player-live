@@ -715,7 +715,7 @@ fun IptvApp(themeMode: Int, onThemeChange: (Int) -> Unit) {
                     OptionRow("🔊 Audio track chuno") { dialog = "audio" }
                     OptionRow("🪟 Chhoti window (PiP)") {
                         dialog = ""
-                        pipRequest = true
+                        enterPip()
                     }
                 }
             }
