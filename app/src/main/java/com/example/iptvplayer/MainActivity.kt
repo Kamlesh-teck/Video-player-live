@@ -514,6 +514,14 @@ fun IptvApp(themeMode: Int, onThemeChange: (Int) -> Unit) {
         }
     }
 
+    LaunchedEffect(pipRequest) {
+        if (pipRequest) {
+            delay(500)
+            pipRequest = false
+            enterPip()
+        }
+    }
+
     fun trackItems(type: Int): List<Triple<String, Tracks.Group, Int>> {
         val out = mutableListOf<Triple<String, Tracks.Group, Int>>()
         for (g in tracks.groups) {
