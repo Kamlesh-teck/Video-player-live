@@ -1,14 +1,17 @@
 package com.example.iptvplayer
 
 import android.Manifest
+import android.app.PictureInPictureParams
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.util.Rational
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -39,15 +42,19 @@ import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.Tracks
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.Transformer
+import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
 import kotlinx.coroutines.delay
@@ -63,6 +70,9 @@ data class Channel(
 
 val groupRegex = Regex("group-title=\"([^\"]*)\"")
 val logoRegex = Regex("tvg-logo=\"([^\"]*)\"")
+
+var pipAllowed = false
+var inPip by mutableStateOf(false)
 
 fun parseM3u(text: String): List<Channel> {
     val list = mutableListOf<Channel>()
@@ -96,22 +106,72 @@ fun buildM3u(list: List<Channel>): String {
     return sb.toString()
 }
 
+@Composable
+fun OptionRow(text: String, onClick: () -> Unit) {
+    Text(
+        text,
+        Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(vertical = 14.dp)
+    )
+    HorizontalDivider()
+}
+
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
-            MaterialTheme(
-                colorScheme = if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()
-            ) {
-                Surface(Modifier.fillMaxSize()) { IptvApp() }
+            val sp = getSharedPreferences("iptv", MODE_PRIVATE)
+            var themeMode by remember { mutableStateOf(sp.getInt("theme", 0)) }
+            val dark = when (themeMode) {
+                1 -> false
+                2 -> true
+                3 -> true
+                else -> isSystemInDarkTheme()
+            }
+            val scheme = when {
+                themeMode == 3 -> darkColorScheme(background = Color.Black, surface = Color.Black)
+                dark -> darkColorScheme()
+                else -> lightColorScheme()
+            }
+            MaterialTheme(colorScheme = scheme) {
+                Surface(Modifier.fillMaxSize()) {
+                    IptvApp(themeMode) { m ->
+                        themeMode = m
+                        sp.edit().putInt("theme", m).apply()
+                    }
+                }
             }
         }
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (pipAllowed && Build.VERSION.SDK_INT >= 26) {
+            try {
+                enterPictureInPictureMode(
+                    PictureInPictureParams.Builder()
+                        .setAspectRatio(Rational(16, 9))
+                        .build()
+                )
+            } catch (e: Exception) {
+            }
+        }
+    }
+
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: Configuration
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        inPip = isInPictureInPictureMode
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class, androidx.media3.common.util.UnstableApi::class)
 @Composable
-fun IptvApp() {
+fun IptvApp(themeMode: Int, onThemeChange: (Int) -> Unit) {
     val context = LocalContext.current
     val activity = context as ComponentActivity
     val prefs = remember { context.getSharedPreferences("iptv", Context.MODE_PRIVATE) }
@@ -121,9 +181,21 @@ fun IptvApp() {
         (context.getExternalFilesDir("Recordings") ?: context.filesDir).also { it.mkdirs() }
     }
 
+    val resizeModes = remember {
+        listOf(
+            AspectRatioFrameLayout.RESIZE_MODE_FIT,
+            AspectRatioFrameLayout.RESIZE_MODE_ZOOM,
+            AspectRatioFrameLayout.RESIZE_MODE_FILL
+        )
+    }
+    val resizeLabels = listOf("Fit", "Zoom", "Fill")
+
     var buffering by remember { mutableStateOf(false) }
     var playError by remember { mutableStateOf<String?>(null) }
     var retryCount by remember { mutableStateOf(0) }
+    var tracks by remember { mutableStateOf(Tracks.EMPTY) }
+    var dialog by remember { mutableStateOf("") }
+    var resizeIdx by remember { mutableStateOf(prefs.getInt("resize", 0).coerceIn(0, 2)) }
 
     DisposableEffect(Unit) {
         val listener = object : Player.Listener {
@@ -133,6 +205,10 @@ fun IptvApp() {
                     playError = null
                     retryCount = 0
                 }
+            }
+
+            override fun onTracksChanged(t: Tracks) {
+                tracks = t
             }
 
             override fun onPlayerError(error: PlaybackException) {
@@ -165,7 +241,13 @@ fun IptvApp() {
 
     var link by remember { mutableStateOf(prefs.getString("link", "") ?: "") }
     var channels by remember { mutableStateOf(listOf<Channel>()) }
-    var selected by remember { mutableStateOf<Channel?>(null) }
+    var selected by remember {
+        mutableStateOf<Channel?>(
+            (prefs.getString("last", "") ?: "").split("\t").let {
+                if (it.size == 4) Channel(it[0], it[3], it[1], it[2]) else null
+            }
+        )
+    }
     var status by remember { mutableStateOf("") }
     var query by remember { mutableStateOf("") }
     var fullscreen by remember { mutableStateOf(false) }
@@ -199,6 +281,8 @@ fun IptvApp() {
         )
     }
     val favs = favList.map { it.url }.toSet()
+
+    SideEffect { pipAllowed = selected != null }
 
     fun savePlaylists(list: List<Pair<String, String>>) {
         playlists = list
@@ -413,6 +497,52 @@ fun IptvApp() {
         player.playWhenReady = true
     }
 
+    fun enterPip() {
+        if (Build.VERSION.SDK_INT >= 26) {
+            try {
+                activity.enterPictureInPictureMode(
+                    PictureInPictureParams.Builder()
+                        .setAspectRatio(Rational(16, 9))
+                        .build()
+                )
+            } catch (e: Exception) {
+                status = "PiP nahi chala: ${e.message}"
+            }
+        } else {
+            status = "Is phone par PiP nahi hai"
+        }
+    }
+
+    fun trackItems(type: Int): List<Triple<String, Tracks.Group, Int>> {
+        val out = mutableListOf<Triple<String, Tracks.Group, Int>>()
+        for (g in tracks.groups) {
+            if (g.type != type) continue
+            for (i in 0 until g.length) {
+                if (!g.isTrackSupported(i)) continue
+                val f = g.getTrackFormat(i)
+                val label = if (type == C.TRACK_TYPE_VIDEO) {
+                    (if (f.height > 0) "${f.height}p" else "Video") +
+                        (if (f.bitrate > 0) " (${f.bitrate / 1000} kbps)" else "")
+                } else {
+                    (f.label ?: f.language ?: "Audio ${out.size + 1}") +
+                        (if (f.channelCount > 0) " ${f.channelCount}ch" else "")
+                }
+                out.add(Triple(label, g, i))
+            }
+        }
+        return out
+    }
+
+    fun pickTrack(type: Int, g: Tracks.Group?, i: Int) {
+        val b = player.trackSelectionParameters.buildUpon()
+        if (g == null) {
+            b.clearOverridesOfType(type)
+        } else {
+            b.setOverrideForType(TrackSelectionOverride(g.mediaTrackGroup, i))
+        }
+        player.trackSelectionParameters = b.build()
+    }
+
     LaunchedEffect(Unit) {
         val path = prefs.getString("localPath", "") ?: ""
         if (prefs.getBoolean("useFile", false) && path.isNotEmpty() && File(path).exists()) {
@@ -461,6 +591,19 @@ fun IptvApp() {
         selected?.let {
             playError = null
             retryCount = 0
+            if (!it.url.startsWith("file:")) {
+                prefs.edit().putString(
+                    "last",
+                    listOf(
+                        it.name.replace("\t", " ").replace("\n", " "),
+                        it.group.replace("\t", " "),
+                        it.logo.replace("\t", " "),
+                        it.url
+                    ).joinToString("\t")
+                ).apply()
+            }
+            player.trackSelectionParameters =
+                player.trackSelectionParameters.buildUpon().clearOverrides().build()
             player.setMediaItem(MediaItem.fromUri(it.url))
             player.prepare()
             player.playWhenReady = true
@@ -521,6 +664,7 @@ fun IptvApp() {
         val n = if (i < 0) 0 else (i + delta + filtered.size) % filtered.size
         selected = filtered[n]
     }
+    val moveRef = rememberUpdatedState<(Int) -> Unit>({ d -> move(d) })
 
     val recLabel = if (recording) {
         "⏹ %02d:%02d".format(recSeconds / 60, recSeconds % 60)
@@ -535,6 +679,74 @@ fun IptvApp() {
     }
     val showRetryButton = playError != null && retryCount > 3
 
+    if (dialog == "options") {
+        AlertDialog(
+            onDismissRequest = { dialog = "" },
+            confirmButton = { TextButton(onClick = { dialog = "" }) { Text("Band karo") } },
+            title = { Text("Options") },
+            text = {
+                Column {
+                    OptionRow("📐 Screen: ${resizeLabels[resizeIdx]} (badalne ke liye dabao)") {
+                        resizeIdx = (resizeIdx + 1) % 3
+                        prefs.edit().putInt("resize", resizeIdx).apply()
+                    }
+                    OptionRow("🎞 Quality chuno") { dialog = "quality" }
+                    OptionRow("🔊 Audio track chuno") { dialog = "audio" }
+                    OptionRow("🪟 Chhoti window (PiP)") {
+                        dialog = ""
+                        enterPip()
+                    }
+                }
+            }
+        )
+    }
+
+    if (dialog == "quality" || dialog == "audio") {
+        val type = if (dialog == "quality") C.TRACK_TYPE_VIDEO else C.TRACK_TYPE_AUDIO
+        val list = trackItems(type)
+        AlertDialog(
+            onDismissRequest = { dialog = "" },
+            confirmButton = { TextButton(onClick = { dialog = "" }) { Text("Band karo") } },
+            title = { Text(if (type == C.TRACK_TYPE_VIDEO) "Quality chuno" else "Audio track chuno") },
+            text = {
+                LazyColumn {
+                    item {
+                        OptionRow("Auto") {
+                            pickTrack(type, null, 0)
+                            dialog = ""
+                        }
+                    }
+                    if (list.isEmpty()) {
+                        item { Text("Is stream mein alag option nahi hai", Modifier.padding(vertical = 8.dp)) }
+                    }
+                    items(list) { t ->
+                        OptionRow((if (t.second.isTrackSelected(t.third)) "✓ " else "") + t.first) {
+                            pickTrack(type, t.second, t.third)
+                            dialog = ""
+                        }
+                    }
+                }
+            }
+        )
+    }
+
+    if (inPip && selected != null) {
+        Box(Modifier.fillMaxSize().background(Color.Black)) {
+            AndroidView(
+                factory = {
+                    PlayerView(it).apply {
+                        this.player = player
+                        useController = false
+                        setBackgroundColor(android.graphics.Color.BLACK)
+                    }
+                },
+                update = { it.resizeMode = resizeModes[resizeIdx] },
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+        return
+    }
+
     if (fullscreen && selected != null) {
         val audio = remember { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
         var indicator by remember { mutableStateOf("") }
@@ -546,6 +758,11 @@ fun IptvApp() {
                 lp.screenBrightness = -1f
                 activity.window.attributes = lp
             }
+        }
+        LaunchedEffect(selected?.url) {
+            indicator = selected?.name ?: ""
+            delay(1500)
+            indicator = ""
         }
         LaunchedEffect(Unit) { showControls = true }
         LaunchedEffect(showControls) {
@@ -563,6 +780,7 @@ fun IptvApp() {
                         setBackgroundColor(android.graphics.Color.BLACK)
                     }
                 },
+                update = { it.resizeMode = resizeModes[resizeIdx] },
                 modifier = Modifier.fillMaxSize()
             )
             Row(Modifier.fillMaxSize()) {
@@ -571,7 +789,10 @@ fun IptvApp() {
                         .weight(1f)
                         .fillMaxHeight()
                         .pointerInput(Unit) {
-                            detectTapGestures { showControls = !showControls }
+                            detectTapGestures(
+                                onTap = { showControls = !showControls },
+                                onDoubleTap = { moveRef.value(-1) }
+                            )
                         }
                         .pointerInput(Unit) {
                             detectVerticalDragGestures(
@@ -592,7 +813,10 @@ fun IptvApp() {
                         .weight(1f)
                         .fillMaxHeight()
                         .pointerInput(Unit) {
-                            detectTapGestures { showControls = !showControls }
+                            detectTapGestures(
+                                onTap = { showControls = !showControls },
+                                onDoubleTap = { moveRef.value(1) }
+                            )
                         }
                         .pointerInput(Unit) {
                             detectVerticalDragGestures(
@@ -647,6 +871,10 @@ fun IptvApp() {
                         onClick = { toggleRecord(); showControls = true },
                         contentPadding = PaddingValues(horizontal = 10.dp)
                     ) { Text(recLabel) }
+                    Button(
+                        onClick = { dialog = "options"; showControls = true },
+                        contentPadding = PaddingValues(horizontal = 10.dp)
+                    ) { Text("⋮") }
                 }
             }
             if (errorText != null) {
@@ -670,6 +898,7 @@ fun IptvApp() {
             Box(Modifier.fillMaxWidth().height(220.dp)) {
                 AndroidView(
                     factory = { PlayerView(it).apply { this.player = player } },
+                    update = { it.resizeMode = resizeModes[resizeIdx] },
                     modifier = Modifier.fillMaxSize()
                 )
                 if (buffering) {
@@ -703,6 +932,11 @@ fun IptvApp() {
                     modifier = Modifier.height(40.dp),
                     contentPadding = PaddingValues(horizontal = 6.dp)
                 ) { Text("Full") }
+                TextButton(
+                    onClick = { dialog = "options" },
+                    modifier = Modifier.size(40.dp),
+                    contentPadding = PaddingValues(0.dp)
+                ) { Text("⋮") }
             }
             if (errorText != null) {
                 Row(
@@ -749,12 +983,23 @@ fun IptvApp() {
             }
 
             if (showSettings) {
+                Text("Theme", Modifier.padding(top = 4.dp))
+                Row {
+                    listOf("Auto", "Light", "Dark", "Black").forEachIndexed { i, n ->
+                        FilterChip(
+                            selected = themeMode == i,
+                            onClick = { onThemeChange(i) },
+                            label = { Text(n) },
+                            modifier = Modifier.padding(end = 6.dp)
+                        )
+                    }
+                }
                 OutlinedTextField(
                     value = link,
                     onValueChange = { link = it },
                     label = { Text("M3U link yahan daalo") },
                     singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
                 )
                 OutlinedTextField(
                     value = plName,
