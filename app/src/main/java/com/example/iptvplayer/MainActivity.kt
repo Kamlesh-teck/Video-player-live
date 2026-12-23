@@ -195,6 +195,7 @@ fun IptvApp(themeMode: Int, onThemeChange: (Int) -> Unit) {
     var retryCount by remember { mutableStateOf(0) }
     var tracks by remember { mutableStateOf(Tracks.EMPTY) }
     var dialog by remember { mutableStateOf("") }
+    var pipRequest by remember { mutableStateOf(false) }
     var resizeIdx by remember { mutableStateOf(prefs.getInt("resize", 0).coerceIn(0, 2)) }
 
     DisposableEffect(Unit) {
@@ -694,7 +695,7 @@ fun IptvApp(themeMode: Int, onThemeChange: (Int) -> Unit) {
                     OptionRow("🔊 Audio track chuno") { dialog = "audio" }
                     OptionRow("🪟 Chhoti window (PiP)") {
                         dialog = ""
-                        enterPip()
+                        pipRequest = true
                     }
                 }
             }
