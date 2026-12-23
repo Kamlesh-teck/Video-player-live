@@ -148,7 +148,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
-        if (pipAllowed && Build.VERSION.SDK_INT >= 26) {
+        if (pipAllowed && Build.VERSION.SDK_INT >= 26 && Build.VERSION.SDK_INT < 31) {
             try {
                 enterPictureInPictureMode(
                     PictureInPictureParams.Builder()
@@ -283,7 +283,19 @@ fun IptvApp(themeMode: Int, onThemeChange: (Int) -> Unit) {
     }
     val favs = favList.map { it.url }.toSet()
 
-    SideEffect { pipAllowed = selected != null }
+    SideEffect {
+        pipAllowed = selected != null
+        if (Build.VERSION.SDK_INT >= 31) {
+            try {
+                activity.setPictureInPictureParams(
+                    PictureInPictureParams.Builder()
+                        .setAspectRatio(Rational(16, 9))
+                        .setAutoEnterEnabled(pipAllowed)
+                        .build()
+                )
+            } catch (_: Exception) {}
+        }
+    }
 
     fun savePlaylists(list: List<Pair<String, String>>) {
         playlists = list
