@@ -511,21 +511,27 @@ fun IptvApp(themeMode: Int, onThemeChange: (Int) -> Unit) {
     }
 
     fun enterPip() {
-        if (Build.VERSION.SDK_INT >= 26) {
-            try {
-                activity.enterPictureInPictureMode(
-                    PictureInPictureParams.Builder()
-                        .setAspectRatio(Rational(16, 9))
-                        .build()
-                )
-            } catch (e: Exception) {
-                status = "PiP nahi chala: ${e.message}"
-            }
-        } else {
-            status = "Is phone par PiP nahi hai"
+        val ch = selected ?: return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
+            !android.provider.Settings.canDrawOverlays(context)
+        ) {
+            status = "Pehle 'Display over other apps' permission ON karo"
+            val i = Intent(
+                android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                Uri.parse("package:${context.packageName}")
+            )
+            context.startActivity(i)
+            return
         }
+        player.pause()
+        val i = Intent(context, OverlayService::class.java).apply {
+            putExtra("url", ch.url)
+            putExtra("title", ch.name)
+        }
+        context.startService(i)
+        activity.moveTaskToBack(true)
     }
-
+    
     LaunchedEffect(pipRequest) {
         if (pipRequest) {
             delay(500)
