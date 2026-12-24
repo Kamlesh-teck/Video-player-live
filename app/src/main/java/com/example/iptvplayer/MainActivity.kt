@@ -148,7 +148,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
-        if (pipAllowed && Build.VERSION.SDK_INT >= 26 && Build.VERSION.SDK_INT < 31) {
+        if (pipAllowed && Build.VERSION.SDK_INT >= 26) {
             try {
                 enterPictureInPictureMode(
                     PictureInPictureParams.Builder()
